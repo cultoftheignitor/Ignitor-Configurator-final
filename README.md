@@ -1,13 +1,27 @@
-# React + Vite
+# Ignitor Configurator
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A web-based guitar configurator. Pick a body, headstock, fretboard, finish, pickups and hardware in the sidebar and see the guitar update live. Two panels sit side by side so you can compare configurations; click a panel to edit it, then download the active one as a PNG.
 
-Currently, two official plugins are available:
+Built with React and Vite. The preview is made of layered PNGs (2133 × 4000) from `public/images/`, tinted and masked with CSS; the download redraws the same layers onto a canvas.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+## Run it
 
-## Expanding the ESLint configuration
+```bash
+npm install
+npm run dev      # start the dev server
+npm run build    # production build into dist/
+npm run preview  # serve the production build
+npm run lint     # ESLint
+```
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
-  
+## Layout
+
+- `src/guitarLayers.js` holds the option lists and `buildLayers()`, the one layer stack that both the preview and the PNG export draw
+- `src/Configurator.jsx` contains the sidebar, the two preview panels and the download button
+- `src/index.css` holds the styles (plain CSS)
+- `public/images/` holds the image layers, named `<part>-<variant>.png`; the Warlock body has its own set, `warlock-body-*`, and the 7-string parts are in `7-string/` under the same names
+- `public/images-small/` holds half-size WebP copies for the phone layout, made by `python scripts/make-small-images.py`. Run it after adding or changing a PNG; until then phones load the full-size one
+
+## Phone layout
+
+Small screens, and narrow browser windows, show one guitar with an A/B switch and the menus below it (beside it when the screen is wider than tall). The condition is in `src/index.css` and `src/Configurator.jsx`; change both together.

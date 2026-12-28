@@ -1,76 +1,88 @@
-import React, { useEffect, useRef, useState } from "react";
-import html2canvas from "html2canvas";
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  CANVAS_W,
+  CANVAS_H,
+  bodyShapeOptions,
+  stringCountOptions,
+  pickupOptions,
+  pickupChoices,
+  stringCountPatch,
+  headstockOptions,
+  fretboardOptions,
+  logoOptions,
+  tuningPegOptions,
+  burstToneOptions,
+  stringerWoodOptions,
+  buildLayers,
+  renderLayersToCanvas,
+} from "./guitarLayers";
+import { withSmallImages } from "./smallImages";
 
-const CANVAS_W = 2133;
-const CANVAS_H = 4000;
+// Resolution multiplier for "Download PNG" (2 = 4266 x 8000 px).
+const EXPORT_SCALE = 2;
+// Phones can't make an image that large: iPhones before iOS 18 stop at 16.7 million pixels.
+const COMPACT_EXPORT_SCALE = 1;
 
-const pickupOptions = {
-  none: { label: "No Pickup", image: null },
-  emg81: { label: "EMG 81", image: "/images/bridge-pickup-emg81.png" },
-  emg85: { label: "EMG 85", image: "/images/bridge-pickup-emg85.png" },
-  chrome: { label: "Chrome", image: "/images/bridge-pickup-chrome.png" },
-  gold: { label: "Gold", image: "/images/bridge-pickup-gold.png" },
-  black: { label: "Black", image: "/images/bridge-pickup-black.png" },
-  white: { label: "White", image: "/images/bridge-pickup-white.png" },
-  creme: { label: "Creme", image: "/images/bridge-pickup-creme.png" },
-  zebra: { label: "Zebra", image: "/images/bridge-pickup-zebra.png" },
-};
+// The compact layout (one guitar above or beside the menus) is for screens too narrow for two
+// guitars, and for phones held sideways. index.css has the same condition; change both together.
+const compactQuery = window.matchMedia("(max-width: 1100px), (max-width: 1250px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse)");
 
-const bodyTextureOptions = {
-  solid: null,
-  plain: "/images/body-texture-plain.png",
-  quilt: "/images/body-texture-quilt.png",
-  flamed: "/images/body-texture-flamed.png",
-};
+function useCompactLayout() {
+  return useSyncExternalStore(
+    (onChange) => {
+      compactQuery.addEventListener("change", onChange);
+      return () => compactQuery.removeEventListener("change", onChange);
+    },
+    () => compactQuery.matches
+  );
+}
 
-const headstockTextureOptions = {
-  solid: null,
-  plain: "/images/headstock-texture-plain.png",
-  quilt: "/images/headstock-texture-quilt.png",
-  flamed: "/images/headstock-texture-flamed.png",
-};
+const fullSize = { position: "absolute", top: 0, left: 0, width: `${CANVAS_W}px`, height: `${CANVAS_H}px`, pointerEvents: "none" };
 
-const inlayOptions = {
-  none: null,
-  largeDiamondsMOP: "/images/inlays-large-diamonds-mop.png",
-  largeDiamondsBlack: "/images/inlays-large-diamonds-black.png",
-};
+function maskStyle(src) {
+  const m = { image: `url(${src})`, repeat: "no-repeat", position: "0 0", size: "100% 100%" };
+  return {
+    WebkitMaskImage: m.image, WebkitMaskRepeat: m.repeat, WebkitMaskPosition: m.position, WebkitMaskSize: m.size,
+    maskImage: m.image, maskRepeat: m.repeat, maskPosition: m.position, maskSize: m.size,
+  };
+}
 
-const headstockOptions = {
-  widow: { label: "Widow", image: "/images/headstock-widow.png" },
-  beast: { label: "Beast", image: "/images/headstock-beast.png" },
-  asm: { label: "ASM", image: "/images/headstock-asm.png" },
-  "asm-reverse": { label: "ASM Reverse", image: "/images/headstock-asm-reverse.png" },
-  pointy: { label: "Pointy", image: "/images/headstock-pointy.png" },
-  "pointy-reverse": { label: "Pointy Reverse", image: "/images/headstock-pointy-reverse.png" },
-  curved: { label: "Curved", image: "/images/headstock-curved.png" },
-  "curved-reverse": { label: "Curved Reverse", image: "/images/headstock-curved-reverse.png" },
-};
+function cssTransform({ transform: tr, scale, offsetY }) {
+  const steps = [];
+  if (offsetY) steps.push(`translate(0, ${offsetY}px)`);
+  if (scale) steps.push(`translate(${scale.x}px, ${scale.y}px) scale(${scale.factor}) translate(${-scale.x}px, ${-scale.y}px)`);
+  if (tr) {
+    steps.push(
+      `translate(${tr.originX + tr.dx}px, ${tr.originY + tr.dy}px) rotate(${tr.rotateDeg}deg) translate(${-tr.originX}px, ${-tr.originY}px)`
+    );
+  }
+  return steps.length ? { transform: steps.join(" "), transformOrigin: "0 0" } : {};
+}
 
-const fretboardOptions = {
-  ebony: { label: "Ebony", image: "/images/ebony-fretboard.png" },
-  maple: { label: "Maple", image: "/images/maple-fretboard.png" },
-  rosewood: { label: "Rosewood", image: "/images/rosewood-fretboard.png" },
-  roasted: { label: "Roasted Flamed Maple", image: "/images/roasted-flamed-maple-fretboard.png" },
-};
+// Renders one entry of buildLayers() as DOM, mirroring renderLayersToCanvas().
+function Layer({ layer }) {
+  const effects = {
+    ...(layer.blend && { mixBlendMode: layer.blend }),
+    ...(layer.opacity != null && { opacity: layer.opacity }),
+    ...cssTransform(layer),
+    ...(layer.rows && { clipPath: `inset(${layer.rows[0]}px 0 ${CANVAS_H - layer.rows[1]}px 0)` }),
+  };
+  if (layer.color) {
+    return <div style={{ ...fullSize, backgroundColor: layer.color, ...(layer.mask && maskStyle(layer.mask)), ...effects }} />;
+  }
+  if (layer.mask) {
+    // Cut the image to the mask first, then blend the result, as the canvas export does.
+    return (
+      <div style={{ ...fullSize, ...maskStyle(layer.mask), ...effects }}>
+        <img src={layer.src} alt="" />
+      </div>
+    );
+  }
+  return <img src={layer.src} alt="" style={effects} />;
+}
 
-const logoOptions = {
-  rwhite: { label: "R White" },
-  rblack: { label: "R Black" },
-  swhite: { label: "Script White" },
-  sblack: { label: "Script Black" },
-};
-
-const controlsOptions = {
-  v: { chrome: "/images/controls-v-chrome.png", gold: "/images/controls-v-gold.png", black: "/images/controls-v-black.png" },
-  vs: { chrome: "/images/controls-vs-chrome.png", gold: "/images/controls-vs-gold.png", black: "/images/controls-vs-black.png" },
-  vst: { chrome: "/images/controls-vst-chrome.png", gold: "/images/controls-vst-gold.png", black: "/images/controls-vst-black.png" },
-};
-
-const tuningPegOptions = { chrome: "Chrome", gold: "Gold", black: "Black" };
-
-
-function GuitarCanvas({ cfg, scale, onActivate, isActive, panelRef }) {
+function GuitarCanvas({ cfg, scale, onActivate, isActive, panelRef, small }) {
+  const layers = small ? withSmallImages(buildLayers(cfg)) : buildLayers(cfg);
   return (
     <div className={`panel ${isActive ? "panel-active" : ""}`} onClick={onActivate}>
       <div
@@ -79,194 +91,9 @@ function GuitarCanvas({ cfg, scale, onActivate, isActive, panelRef }) {
       >
         <div className="scale-inner" style={{ transform: `scale(${scale})`, transformOrigin: "top left" }}>
           <div ref={panelRef} className="body-container" style={{ position: "relative", width: `${CANVAS_W}px`, height: `${CANVAS_H}px` }}>
-            <div className="color-layer color-body" style={{ backgroundColor: cfg.bodyColor }} />
-            <img src="/images/body-flat.png" alt="Body mask" />
-            {cfg.bodyBurst && (
-              <div
-                className="color-layer color-body-burst"
-                style={{
-                  backgroundColor: cfg.bodyBurstColor,
-                  width: `${CANVAS_W}px`,
-                  height: `${CANVAS_H}px`,
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  WebkitMaskImage: "url(/images/body-burst.png)",
-                  WebkitMaskRepeat: "no-repeat",
-                  WebkitMaskPosition: "center",
-                  WebkitMaskSize: "contain",
-                  maskImage: "url(/images/body-burst.png)",
-                  maskRepeat: "no-repeat",
-                  maskPosition: "center",
-                  maskSize: "contain",
-                }}
-              />
-            )}
-            {cfg.bodyTexture !== "solid" && (
-              <img
-                src={bodyTextureOptions[cfg.bodyTexture]}
-                alt="Body Texture"
-                style={{ mixBlendMode: "multiply", opacity: 0.7 }}
-              />
-            )}
-            {cfg.bodyStyle === "beveled" && <img src="/images/body-beveled.png" alt="Body Bevel" />}
-            {cfg.stringers && <img src="/images/stringers.png" alt="Stringers" />}
-            {cfg.bodyBinding && (
-              <div
-                className="color-layer color-body-binding"
-                style={{
-                  backgroundColor: cfg.bodyBindingColor,
-                  width: `${CANVAS_W}px`,
-                  height: `${CANVAS_H}px`,
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  WebkitMaskImage: "url(/images/body-binding.png)",
-                  WebkitMaskRepeat: "no-repeat",
-                  WebkitMaskPosition: "center",
-                  WebkitMaskSize: "contain",
-                  maskImage: "url(/images/body-binding.png)",
-                  maskRepeat: "no-repeat",
-                  maskPosition: "center",
-                  maskSize: "contain",
-                }}
-              />
-            )}
-            <div
-              className="color-layer color-headstock"
-              style={{
-                backgroundColor: cfg.headstockMatches ? cfg.bodyColor : cfg.headstockColor,
-                width: `${CANVAS_W}px`,
-                height: `${CANVAS_H}px`,
-                position: "absolute",
-                top: 0,
-                left: 0,
-                WebkitMaskImage: `url(/images/${cfg.headstockStyle}-headstock-alpha.png)`,
-                WebkitMaskRepeat: "no-repeat",
-                WebkitMaskPosition: "center",
-                WebkitMaskSize: "contain",
-                maskImage: `url(/images/${cfg.headstockStyle}-headstock-alpha.png)`,
-                maskRepeat: "no-repeat",
-                maskPosition: "center",
-                maskSize: "contain",
-              }}
-            />
-            {cfg.headstockBurst && (
-              <div
-                className="color-layer color-headstock-burst"
-                style={{
-                  backgroundColor: cfg.headstockBurstColor,
-                  width: `${CANVAS_W}px`,
-                  height: `${CANVAS_H}px`,
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  WebkitMaskImage: `url(/images/${cfg.headstockStyle}-headstock-burst.png)`,
-                  WebkitMaskRepeat: "no-repeat",
-                  WebkitMaskPosition: "center",
-                  WebkitMaskSize: "contain",
-                  maskImage: `url(/images/${cfg.headstockStyle}-headstock-burst.png)`,
-                  maskRepeat: "no-repeat",
-                  maskPosition: "center",
-                  maskSize: "contain",
-                }}
-              />
-            )}
-            {(cfg.headstockMatches ? cfg.bodyTexture : cfg.headstockTexture) !== "solid" && (
-              <div
-                style={{
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  width: `${CANVAS_W}px`,
-                  height: `${CANVAS_H}px`,
-                  WebkitMaskImage: `url(/images/${cfg.headstockStyle}-headstock-alpha.png)`,
-                  WebkitMaskRepeat: "no-repeat",
-                  WebkitMaskPosition: "center",
-                  WebkitMaskSize: "contain",
-                  WebkitMaskMode: "alpha",
-                  maskImage: `url(/images/${cfg.headstockStyle}-headstock-alpha.png)`,
-                  maskRepeat: "no-repeat",
-                  maskPosition: "center",
-                  maskSize: "contain",
-                  maskMode: "alpha",
-                  pointerEvents: "none",
-                }}
-              >
-                <img
-                  src={headstockTextureOptions[cfg.headstockMatches ? cfg.bodyTexture : cfg.headstockTexture]}
-                  alt="Headstock Texture"
-                  style={{ mixBlendMode: "multiply", opacity: 0.7 }}
-                />
-              </div>
-            )}
-            <img src={headstockOptions[cfg.headstockStyle].image} alt="Headstock overlay" />
-            {cfg.headstockBinding && (
-              <div
-                className="color-layer color-headstock-binding"
-                style={{
-                  backgroundColor: cfg.headstockBindingColor,
-                  width: `${CANVAS_W}px`,
-                  height: `${CANVAS_H}px`,
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  WebkitMaskImage: `url(/images/${cfg.headstockStyle}-headstock-binding.png)`,
-                  WebkitMaskRepeat: "no-repeat",
-                  WebkitMaskPosition: "center",
-                  WebkitMaskSize: "contain",
-                  WebkitMaskComposite: "destination-in",
-                  maskImage: `url(/images/${cfg.headstockStyle}-headstock-binding.png)`,
-                  maskRepeat: "no-repeat",
-                  maskPosition: "center",
-                  maskSize: "contain",
-                  maskComposite: "intersect",
-                }}
-              />
-            )}
-            <img src={`/images/${cfg.headstockStyle}-logo-${cfg.logo}.png`} alt="Headstock Logo" />
-            <img src={`/images/${cfg.headstockStyle}-pegs-${cfg.tuningPegColor}.png`} alt="Tuning Pegs" />
-            <img src={`/images/${cfg.headstockStyle}-tuners-${cfg.tuningPegColor}.png`} alt="Tuning Pegs" />
-            <img src={fretboardOptions[cfg.fretboardStyle].image} alt="Fretboard overlay" />
-            {cfg.fretboardBinding && (
-              <div
-                className="color-layer color-fretboard-binding"
-                style={{
-                  backgroundColor: cfg.fretboardBindingColor,
-                  width: `${CANVAS_W}px`,
-                  height: `${CANVAS_H}px`,
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  WebkitMaskImage: "url(/images/fretboard-binding.png)",
-                  WebkitMaskRepeat: "no-repeat",
-                  WebkitMaskPosition: "center",
-                  WebkitMaskSize: "contain",
-                  maskImage: "url(/images/fretboard-binding.png)",
-                  maskRepeat: "no-repeat",
-                  maskPosition: "center",
-                  maskSize: "contain",
-                }}
-              />
-            )}
-            {cfg.inlayStyle !== "none" && <img src={inlayOptions[cfg.inlayStyle]} alt="Inlays" />}
-            {cfg.bridgePickup !== "none" && (
-              <img
-                src={pickupOptions[cfg.bridgePickup].image}
-                alt="Bridge Pickup"
-                style={{
-                  transform:
-                    (cfg.middlePickup === "none" ? "translateY(-30px)" : "") +
-                    (cfg.bridgePickupAngle === "slanted" ? " translateX(-1px) translateY(-30px) rotate(13deg)" : ""),
-                  transformOrigin: `${950}px ${2816}px`,
-                }}
-              />
-            )}
-            {cfg.middlePickup !== "none" && <img src={`/images/middle-pickup-${cfg.middlePickup}.png`} alt="Middle Pickup" />}
-            {cfg.neckPickup !== "none" && <img src={`/images/neck-pickup-${cfg.neckPickup}.png`} alt="Neck Pickup" />}
-            {cfg.controls && <img src={controlsOptions[cfg.controls][cfg.controlsStyle]} alt="Controls" />}
-            <img src="/images/strings.png" alt="Strings" />
-            {cfg.bridge && <img src={`/images/bridge-${cfg.bridge.toLowerCase().replace(" ", "-")}.png`} alt={cfg.bridge} />}
+            {layers.map((layer) => (
+              <Layer key={layer.key} layer={layer} />
+            ))}
           </div>
         </div>
       </div>
@@ -276,6 +103,9 @@ function GuitarCanvas({ cfg, scale, onActivate, isActive, panelRef }) {
 
 export default function Configurator() {
   const defaultConfig = {
+    bodyShape: "ignitor",
+    strings: 6,
+    toneHoles: false,
     bodyStyle: "beveled",
     headstockStyle: "asm",
     fretboardStyle: "ebony",
@@ -291,8 +121,12 @@ export default function Configurator() {
     inlayStyle: "none",
     bodyBurst: true,
     bodyBurstColor: "#000000",
+    bodyBurstTones: 2,
+    bodyBurstMiddleColor: "#1b3fd0",
     headstockBurst: true,
     headstockBurstColor: "#000000",
+    headstockBurstTones: 2,
+    headstockBurstMiddleColor: "#1b3fd0",
     logo: "swhite",
     bodyTexture: "quilt",
     headstockTexture: "quilt",
@@ -304,7 +138,11 @@ export default function Configurator() {
     bridgePickup: "chrome",
     middlePickup: "none",
     neckPickup: "chrome",
+    bridgePickupRingless: false,
+    middlePickupRingless: false,
+    neckPickupRingless: false,
     stringers: false,
+    stringerWood: "dark",
   };
 
   const [configs, setConfigs] = useState([
@@ -315,11 +153,20 @@ export default function Configurator() {
   const previewAreaRef = useRef(null);
   const panelRefs = [useRef(null), useRef(null)];
   const [scale, setScale] = useState(1);
+  const compact = useCompactLayout();
 
   useEffect(() => {
     function computeScale() {
       const area = previewAreaRef.current;
       if (!area) return;
+      if (compact) {
+        // One guitar, always shown whole. The CSS leaves the margin around it.
+        const style = getComputedStyle(area);
+        const w = area.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        const h = area.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+        setScale(Math.max(Math.min(w / CANVAS_W, h / CANVAS_H), 0.02));
+        return;
+      }
       const padding = 20;
       const gap = 20;
       const availableW = area.clientWidth - padding;
@@ -328,12 +175,11 @@ export default function Configurator() {
       const hScale = availableH > 0 ? availableH / CANVAS_H : 0.3;
       const newScale = Math.min(wScale, hScale, 0.5);
       setScale(newScale > 0.2 ? newScale : 0.2);
-      console.log({ availableW, availableH, wScale, hScale, newScale }); // Debug
     }
     computeScale();
     window.addEventListener("resize", computeScale);
     return () => window.removeEventListener("resize", computeScale);
-  }, []);
+  }, [compact]);
 
   function updateActiveConfig(patch) {
     setConfigs((prev) =>
@@ -349,326 +195,17 @@ export default function Configurator() {
     );
   }
 
-  // Rest of Configurator.jsx remains unchanged
-  // ...
-  // Rest of the component remains unchanged
-  // ...
-
-  //function randomizeConfig() {
-    // const colors = ['chrome', 'gold', 'black'];
-    // const selectedColor = colors[Math.floor(Math.random() * colors.length)];
-    
-    //const randomConfig = {
-    //  bodyStyle: Math.random() < 0.5 ? 'flat' : 'beveled',
-    //  headstockStyle: Object.keys(headstockOptions)[Math.floor(Math.random() * Object.keys(headstockOptions).length)],
-    //  fretboardStyle: Object.keys(fretboardOptions)[Math.floor(Math.random() * Object.keys(fretboardOptions).length)],
-    //  bodyColor: `#${Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0')}ff`,
-    //  headstockMatches: Math.random() < 0.7, // 70% chance to match body
-    //  headstockColor: `#${Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0')}ff`,
-    //  bodyBinding: Math.random() < 0.3,
-    //  bodyBindingColor: `#${Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0')}ff`,
-    //  fretboardBinding: Math.random() < 0.3,
-    //  fretboardBindingColor: `#${Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0')}ff`,
-    //  headstockBinding: Math.random() < 0.3,
-    //  headstockBindingColor: `#${Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0')}ff`,
-    //  inlayStyle: Object.keys(inlayOptions)[Math.floor(Math.random() * Object.keys(inlayOptions).length)],
-    //  bodyBurst: Math.random() < 0.5,
-    //  bodyBurstColor: `#${Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0')}ff`,
-    //  headstockBurst: Math.random() < 0.5,
-    //  headstockBurstColor: `#${Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0')}ff`,
-    //  logo: Object.keys(logoOptions)[Math.floor(Math.random() * Object.keys(logoOptions).length)],
-    //  bodyTexture: Object.keys(bodyTextureOptions)[Math.floor(Math.random() * Object.keys(bodyTextureOptions).length)],
-    //  headstockTexture: Object.keys(headstockTextureOptions)[Math.floor(Math.random() * Object.keys(headstockTextureOptions).length)],
-    //  bridgePickupAngle: Math.random() < 0.5 ? 'default' : 'slanted',
-      
-      // Ensure color consistency for hardware
-    //   bridge: `Floyd ${selectedColor.charAt(0).toUpperCase() + selectedColor.slice(1)}`,
-    //  controls: Object.keys(controlsOptions)[Math.floor(Math.random() * Object.keys(controlsOptions).length)],
-    //  controlsStyle: selectedColor,
-    //  tuningPegColor: selectedColor,
-      
-    //  middlePickup: Object.keys(pickupOptions)[Math.floor(Math.random() * Object.keys(pickupOptions).length)],
-    //  neckPickup: Object.keys(pickupOptions)[Math.floor(Math.random() * Object.keys(pickupOptions).length)],
-    //  stringers: Math.random() < 0.3,
-    //};
-
-    // Handle bridge naming for wraparound
-    //if (Math.random() < 0.3) {
-    //  randomConfig.bridge = `Wraparound ${selectedColor.charAt(0).toUpperCase() + selectedColor.slice(1)}`;
-    //}
-
-    //updateActiveConfig(randomConfig);
-  //}
-
   async function downloadPNG() {
     try {
-      // Create a high-resolution canvas
-      const canvas = document.createElement('canvas');
-      const ctx = canvas.getContext('2d');
-      canvas.width = CANVAS_W * 2; // 2x resolution
-      canvas.height = CANVAS_H * 2;
-      
-      // Set background to transparent
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      
-      const cfg = configs[activePanel];
-      
-      // Helper function to load and draw image
-      const drawImage = async (src, x = 0, y = 0, width = canvas.width, height = canvas.height, blendMode = 'source-over') => {
-        if (!src) return;
-        return new Promise((resolve) => {
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.onload = () => {
-            ctx.globalCompositeOperation = blendMode;
-            ctx.drawImage(img, x, y, width, height);
-            resolve();
-          };
-          img.onerror = () => resolve(); // Skip if image fails to load
-          img.src = src;
-        });
-      };
-      
-      // Helper function to apply mask and draw colored layer
-      const drawMaskedColor = async (maskSrc, color, x = 0, y = 0, width = canvas.width, height = canvas.height) => {
-        if (!maskSrc) return;
-        return new Promise((resolve) => {
-          const mask = new Image();
-          mask.crossOrigin = 'anonymous';
-          mask.onload = () => {
-            // Create temporary canvas for mask
-            const tempCanvas = document.createElement('canvas');
-            const tempCtx = tempCanvas.getContext('2d');
-            tempCanvas.width = width;
-            tempCanvas.height = height;
-            
-            // Fill with color
-            tempCtx.fillStyle = color;
-            tempCtx.fillRect(0, 0, width, height);
-            
-            // Apply mask
-            tempCtx.globalCompositeOperation = 'destination-in';
-            tempCtx.drawImage(mask, x, y, width, height);
-            
-            // Draw to main canvas
-            ctx.globalCompositeOperation = 'source-over';
-            ctx.drawImage(tempCanvas, x, y, width, height);
-            resolve();
-          };
-          mask.onerror = () => resolve();
-          mask.src = maskSrc;
-        });
-      };
-
-      // Helper function to apply burst effect (pure transparency)
-      const drawBurst = async (maskSrc, burstColor, x = 0, y = 0, width = canvas.width, height = canvas.height) => {
-        if (!maskSrc) return;
-        return new Promise((resolve) => {
-          const mask = new Image();
-          mask.crossOrigin = 'anonymous';
-          mask.onload = () => {
-            // Create temporary canvas for burst effect
-            const tempCanvas = document.createElement('canvas');
-            const tempCtx = tempCanvas.getContext('2d');
-            tempCanvas.width = width;
-            tempCanvas.height = height;
-            
-            // Fill with burst color
-            tempCtx.fillStyle = burstColor;
-            tempCtx.fillRect(0, 0, width, height);
-            
-            // Apply burst mask as transparency (destination-in creates the transparency effect)
-            tempCtx.globalCompositeOperation = 'destination-in';
-            tempCtx.drawImage(mask, x, y, width, height);
-            
-            // Draw to main canvas with multiply blend for realistic burst effect
-            ctx.globalCompositeOperation = 'multiply';
-            ctx.drawImage(tempCanvas, x, y, width, height);
-            resolve();
-          };
-          mask.onerror = () => resolve();
-          mask.src = maskSrc;
-        });
-      };
-      
-      // Layer 1: Body color - fill entire canvas with body color first
-      ctx.fillStyle = cfg.bodyColor;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      
-      // Layer 1.5: Body flat overlay (explicit image, as-is with inherent shading)
-      await drawImage('/images/body-flat.png');
-      
-      // Layer 2: Body burst (if enabled) - pure transparency effect
-      if (cfg.bodyBurst) {
-        await drawBurst('/images/body-burst.png', cfg.bodyBurstColor);
-      }
-      
-      // Layer 3: Body texture (if not solid)
-      if (cfg.bodyTexture !== 'solid') {
-        await drawImage(bodyTextureOptions[cfg.bodyTexture], 0, 0, canvas.width, canvas.height, 'multiply');
-      }
-      
-      // Layer 4: Bevel (if beveled)
-      if (cfg.bodyStyle === 'beveled') {
-        await drawImage('/images/body-beveled.png');
-      }
-      
-      // Layer 5: Stringers (if enabled)
-      if (cfg.stringers) {
-        await drawImage('/images/stringers.png');
-      }
-      
-      // Layer 6: Body binding (if enabled and not beveled)
-      if (cfg.bodyBinding && cfg.bodyStyle !== 'beveled') {
-        await drawMaskedColor('/images/body-binding.png', cfg.bodyBindingColor);
-      }
-      
-      // Layer 7: Headstock color
-      await drawMaskedColor(`/images/${cfg.headstockStyle}-headstock-alpha.png`, cfg.headstockMatches ? cfg.bodyColor : cfg.headstockColor);
-      
-      // Layer 8: Headstock burst (if enabled) - pure transparency effect
-      if (cfg.headstockBurst) {
-        await drawBurst(`/images/${cfg.headstockStyle}-headstock-burst.png`, cfg.headstockBurstColor);
-      }
-      
-      // Layer 9: Headstock texture (if not solid)
-    if ((cfg.headstockMatches ? cfg.bodyTexture : cfg.headstockTexture) !== 'solid') {
-        const textureKey = cfg.headstockMatches ? cfg.bodyTexture : cfg.headstockTexture;
-        const textureSrc = headstockTextureOptions[textureKey];
-        if (textureSrc) {
-        await new Promise((resolve) => {
-            const tempCanvas = document.createElement('canvas');
-            const tempCtx = tempCanvas.getContext('2d');
-            tempCanvas.width = canvas.width;
-            tempCanvas.height = canvas.height;
-    
-            const textureImg = new Image();
-            const maskImg = new Image();
-            let textureLoaded = false;
-            let maskLoaded = false;
-    
-            const tryDraw = () => {
-            if (!textureLoaded || !maskLoaded) return;
-    
-            // Draw texture onto temp canvas
-            tempCtx.clearRect(0, 0, tempCanvas.width, tempCanvas.height);
-            tempCtx.globalCompositeOperation = 'source-over';
-            tempCtx.drawImage(textureImg, 0, 0, tempCanvas.width, tempCanvas.height);
-    
-            // Apply headstock mask to the temp canvas
-            tempCtx.globalCompositeOperation = 'destination-in';
-            tempCtx.drawImage(maskImg, 0, 0, tempCanvas.width, tempCanvas.height);
-    
-            // Draw masked texture onto main canvas using multiply + opacity (match CSS mixBlendMode + opacity)
-            ctx.globalAlpha = 0.7;
-            ctx.globalCompositeOperation = 'multiply';
-            ctx.drawImage(tempCanvas, 0, 0, canvas.width, canvas.height);
-            ctx.globalCompositeOperation = 'source-over';
-            ctx.globalAlpha = 1.0;
-    
-            resolve();
-            };
-    
-            textureImg.crossOrigin = 'anonymous';
-            maskImg.crossOrigin = 'anonymous';
-            textureImg.onload = () => { textureLoaded = true; tryDraw(); };
-            maskImg.onload = () => { maskLoaded = true; tryDraw(); };
-            textureImg.onerror = () => resolve();
-            maskImg.onerror = () => resolve();
-    
-            textureImg.src = textureSrc;
-            maskImg.src = `/images/${cfg.headstockStyle}-headstock-alpha.png`;
-        });
-        }
-    }
-  
-      
-      // Layer 10: Headstock overlay
-      await drawImage(headstockOptions[cfg.headstockStyle].image);
-      
-      // Layer 11: Headstock binding (if enabled)
-      if (cfg.headstockBinding) {
-        await drawMaskedColor(`/images/${cfg.headstockStyle}-headstock-binding.png`, cfg.headstockBindingColor);
-      }
-      
-      // Layer 12: Headstock logo
-      await drawImage(`/images/${cfg.headstockStyle}-logo-${cfg.logo}.png`);
-      
-      // Layer 13: Tuning pegs
-      await drawImage(`/images/${cfg.headstockStyle}-pegs-${cfg.tuningPegColor}.png`);
-      await drawImage(`/images/${cfg.headstockStyle}-tuners-${cfg.tuningPegColor}.png`);
-      
-      // Layer 14: Fretboard
-      await drawImage(fretboardOptions[cfg.fretboardStyle].image);
-      
-      // Layer 15: Fretboard binding (if enabled)
-      if (cfg.fretboardBinding) {
-        await drawMaskedColor('/images/fretboard-binding.png', cfg.fretboardBindingColor);
-      }
-      
-      // Layer 16: Inlays (if not none)
-      if (cfg.inlayStyle !== 'none') {
-        await drawImage(inlayOptions[cfg.inlayStyle]);
-      }
-      
-      // Layer 17: Bridge pickup (if not none)
-      if (cfg.bridgePickup !== 'none') {
-        await new Promise((resolve) => {
-          const pickupImg = new Image();
-          pickupImg.crossOrigin = 'anonymous';
-          pickupImg.onload = () => {
-            ctx.save();
-            if (cfg.middlePickup === 'none') {
-              ctx.translate(950 * 2, 2816 * 2);
-              ctx.translate(0, -30 * 2);
-              if (cfg.bridgePickupAngle === 'slanted') {
-                ctx.translate(-1 * 2, -30 * 2);
-                ctx.rotate(13 * Math.PI / 180);
-              }
-              ctx.drawImage(pickupImg, -950 * 2, -2816 * 2, canvas.width, canvas.height);
-            } else {
-              ctx.drawImage(pickupImg, 0, 0, canvas.width, canvas.height);
-            }
-            ctx.restore();
-            resolve();
-          };
-          pickupImg.onerror = () => resolve();
-          pickupImg.src = pickupOptions[cfg.bridgePickup].image;
-        });
-      }
-      
-      // Layer 18: Middle pickup (if not none)
-      if (cfg.middlePickup !== 'none') {
-        await drawImage(`/images/middle-pickup-${cfg.middlePickup}.png`);
-      }
-      
-      // Layer 19: Neck pickup (if not none)
-      if (cfg.neckPickup !== 'none') {
-        await drawImage(`/images/neck-pickup-${cfg.neckPickup}.png`);
-      }
-      
-      // Layer 20: Controls (if enabled)
-      if (cfg.controls) {
-        await drawImage(controlsOptions[cfg.controls][cfg.controlsStyle]);
-      }
-      
-      // Layer 21: Strings
-      await drawImage('/images/strings.png');
-      
-      // Layer 22: Bridge
-      if (cfg.bridge) {
-        await drawImage(`/images/bridge-${cfg.bridge.toLowerCase().replace(' ', '-')}.png`);
-      }
-      
-      // Download the canvas as PNG
-      const link = document.createElement('a');
-      link.download = `guitar-config-${configs[activePanel]._label.toLowerCase().replace(' ', '-')}.png`;
-      link.href = canvas.toDataURL('image/png');
+      const active = configs[activePanel];
+      const canvas = await renderLayersToCanvas(buildLayers(active), compact ? COMPACT_EXPORT_SCALE : EXPORT_SCALE);
+      const link = document.createElement("a");
+      link.download = `guitar-config-${active._label.toLowerCase().replace(" ", "-")}.png`;
+      link.href = canvas.toDataURL("image/png");
       link.click();
-      
     } catch (error) {
-      console.error('Failed to generate PNG:', error);
-      alert('Failed to download PNG. Please try again.');
+      console.error("Failed to generate PNG:", error);
+      alert("Failed to download PNG. Please try again.");
     }
   }
 
@@ -683,6 +220,27 @@ export default function Configurator() {
       <div className="container">
         <div className="sidebar">
           <h1>{cfg._label}</h1>
+
+          <label>Body Shape</label>
+          <select value={cfg.bodyShape} onChange={(e) => updateActiveConfig({ bodyShape: e.target.value })}>
+            {Object.entries(bodyShapeOptions).map(([key, { label }]) => (
+              <option value={key} key={key}>{label}</option>
+            ))}
+          </select>
+
+          <label>Strings</label>
+          <select value={cfg.strings} onChange={(e) => updateActiveConfig(stringCountPatch(cfg, Number(e.target.value)))}>
+            {Object.entries(stringCountOptions).map(([key, label]) => (
+              <option value={key} key={key}>{label}</option>
+            ))}
+          </select>
+
+          {cfg.strings === 7 && (
+            <label>
+              <input type="checkbox" checked={cfg.toneHoles} onChange={(e) => updateActiveConfig({ toneHoles: e.target.checked })} />
+              Tone Holes
+            </label>
+          )}
 
           <label>Body Style</label>
           <select value={cfg.bodyStyle} onChange={(e) => updateActiveConfig({ bodyStyle: e.target.value })}>
@@ -716,6 +274,10 @@ export default function Configurator() {
             <option value="none">No Inlays</option>
             <option value="largeDiamondsMOP">Large Diamonds MOP</option>
             <option value="largeDiamondsBlack">Large Diamonds Black</option>
+            <option value="smallDiamondsMOP">Small Diamonds MOP</option>
+            <option value="smallDiamondsBlack">Small Diamonds Black</option>
+            <option value="spearheadsMOP">Spearheads MOP</option>
+            <option value="spearheadsBlack">Spearheads Black</option>
           </select>
 
           <label>Body Color</label>
@@ -733,6 +295,16 @@ export default function Configurator() {
             <input type="checkbox" checked={cfg.stringers} onChange={(e) => updateActiveConfig({ stringers: e.target.checked })} />
             Stringers
           </label>
+          {cfg.stringers && (
+            <>
+              <label>Stringer Wood</label>
+              <select value={cfg.stringerWood} onChange={(e) => updateActiveConfig({ stringerWood: e.target.value })}>
+                {Object.entries(stringerWoodOptions).map(([key, { label }]) => (
+                  <option value={key} key={key}>{label}</option>
+                ))}
+              </select>
+            </>
+          )}
 
           <label>
             <input type="checkbox" checked={cfg.bodyBurst} onChange={(e) => updateActiveConfig({ bodyBurst: e.target.checked })} />
@@ -740,8 +312,20 @@ export default function Configurator() {
           </label>
           {cfg.bodyBurst && (
             <>
+              <label>Body Burst Style</label>
+              <select value={cfg.bodyBurstTones} onChange={(e) => updateActiveConfig({ bodyBurstTones: Number(e.target.value) })}>
+                {Object.entries(burstToneOptions).map(([key, label]) => (
+                  <option value={key} key={key}>{label}</option>
+                ))}
+              </select>
               <label>Burst Edge Color</label>
               <input type="color" value={cfg.bodyBurstColor} onChange={(e) => updateActiveConfig({ bodyBurstColor: e.target.value })} />
+              {cfg.bodyBurstTones === 3 && (
+                <>
+                  <label>Body Burst Middle Color</label>
+                  <input type="color" value={cfg.bodyBurstMiddleColor} onChange={(e) => updateActiveConfig({ bodyBurstMiddleColor: e.target.value })} />
+                </>
+              )}
             </>
           )}
 
@@ -773,8 +357,20 @@ export default function Configurator() {
           </label>
           {cfg.headstockBurst && (
             <>
+              <label>Headstock Burst Style</label>
+              <select value={cfg.headstockBurstTones} onChange={(e) => updateActiveConfig({ headstockBurstTones: Number(e.target.value) })}>
+                {Object.entries(burstToneOptions).map(([key, label]) => (
+                  <option value={key} key={key}>{label}</option>
+                ))}
+              </select>
               <label>Headstock Burst Color</label>
               <input type="color" value={cfg.headstockBurstColor} onChange={(e) => updateActiveConfig({ headstockBurstColor: e.target.value })} />
+              {cfg.headstockBurstTones === 3 && (
+                <>
+                  <label>Headstock Burst Middle Color</label>
+                  <input type="color" value={cfg.headstockBurstMiddleColor} onChange={(e) => updateActiveConfig({ headstockBurstMiddleColor: e.target.value })} />
+                </>
+              )}
             </>
           )}
 
@@ -817,10 +413,16 @@ export default function Configurator() {
 
           <label>Bridge Pickup</label>
           <select value={cfg.bridgePickup} onChange={(e) => updateActiveConfig({ bridgePickup: e.target.value })}>
-            {Object.keys(pickupOptions).map((k) => (
-              <option value={k} key={k}>{pickupOptions[k].label}</option>
+            {pickupChoices(cfg.strings).map(([key, { label }]) => (
+              <option value={key} key={key}>{label}</option>
             ))}
           </select>
+          {pickupOptions[cfg.bridgePickup].hasRingless && (
+            <label>
+              <input type="checkbox" checked={cfg.bridgePickupRingless} onChange={(e) => updateActiveConfig({ bridgePickupRingless: e.target.checked })} />
+              No Ring (Bridge Pickup)
+            </label>
+          )}
           {cfg.middlePickup === "none" && cfg.bridgePickup !== "none" && (
             <>
               <label>Bridge Pickup Angle</label>
@@ -844,27 +446,49 @@ export default function Configurator() {
                 }
             }}
             >
-            {Object.entries(pickupOptions).map(([key, { label }]) => (
+            {pickupChoices(cfg.strings).map(([key, { label }]) => (
                 <option value={key} key={key}>{label}</option>
             ))}
           </select>
-
+          {pickupOptions[cfg.middlePickup].hasRingless && (
+            <label>
+              <input type="checkbox" checked={cfg.middlePickupRingless} onChange={(e) => updateActiveConfig({ middlePickupRingless: e.target.checked })} />
+              No Ring (Middle Pickup)
+            </label>
+          )}
 
           <label>Neck Pickup</label>
           <select value={cfg.neckPickup} onChange={(e) => updateActiveConfig({ neckPickup: e.target.value })}>
-            {Object.entries(pickupOptions).map(([key, { label }]) => (
+            {pickupChoices(cfg.strings).map(([key, { label }]) => (
               <option value={key} key={key}>{label}</option>
             ))}
           </select>
+
+          {pickupOptions[cfg.neckPickup].hasRingless && (
+            <label>
+              <input type="checkbox" checked={cfg.neckPickupRingless} onChange={(e) => updateActiveConfig({ neckPickupRingless: e.target.checked })} />
+              No Ring (Neck Pickup)
+            </label>
+          )}
 
           <label>Bridge</label>
           <select value={cfg.bridge} onChange={(e) => updateActiveConfig({ bridge: e.target.value })}>
             <option value="Floyd Chrome">Floyd Chrome</option>
             <option value="Floyd Gold">Floyd Gold</option>
             <option value="Floyd Black">Floyd Black</option>
+            <option value="Floyd Gunmetal">Floyd Gunmetal</option>
             <option value="Wraparound Chrome">Wraparound Chrome</option>
             <option value="Wraparound Gold">Wraparound Gold</option>
             <option value="Wraparound Black">Wraparound Black</option>
+            <option value="Wraparound Gunmetal">Wraparound Gunmetal</option>
+            <option value="String-Through Chrome">String-Through Chrome</option>
+            <option value="String-Through Gold">String-Through Gold</option>
+            <option value="String-Through Black">String-Through Black</option>
+            <option value="String-Through Gunmetal">String-Through Gunmetal</option>
+            <option value="Kahler Chrome">Kahler Chrome</option>
+            <option value="Kahler Gold">Kahler Gold</option>
+            <option value="Kahler Black">Kahler Black</option>
+            <option value="Kahler Gunmetal">Kahler Gunmetal</option>
           </select>
 
           <label>Controls</label>
@@ -879,6 +503,7 @@ export default function Configurator() {
             <option value="chrome">Chrome</option>
             <option value="gold">Gold</option>
             <option value="black">Black</option>
+            <option value="gunmetal">Gunmetal</option>
           </select>
 
           <label>Tuning Peg Color</label>
@@ -888,18 +513,35 @@ export default function Configurator() {
             ))}
           </select>
 
-          {/*<button className="randomize-btn" onClick={randomizeConfig}>
-             🎲 Randomize
-          </button>*/}
-
           <button className="download-btn" onClick={downloadPNG}>
             Download PNG
           </button>
         </div>
         <div className="preview" ref={previewAreaRef}>
+          {compact && (
+            <div className="panel-switch" role="group" aria-label="Guitar to show">
+              {configs.map((c, i) => (
+                <button key={c._label} aria-label={c._label} aria-pressed={i === activePanel} onClick={() => setActivePanel(i)}>
+                  {c._label.replace("Panel ", "")}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="panels">
-            <GuitarCanvas cfg={configs[0]} scale={scale} isActive={activePanel === 0} onActivate={() => setActivePanel(0)} panelRef={panelRefs[0]} />
-            <GuitarCanvas cfg={configs[1]} scale={scale} isActive={activePanel === 1} onActivate={() => setActivePanel(1)} panelRef={panelRefs[1]} />
+            {configs.map(
+              (c, i) =>
+                (!compact || i === activePanel) && (
+                  <GuitarCanvas
+                    key={compact ? "shown" : i}
+                    cfg={c}
+                    scale={scale}
+                    small={compact}
+                    isActive={!compact && activePanel === i}
+                    onActivate={() => setActivePanel(i)}
+                    panelRef={panelRefs[i]}
+                  />
+                )
+            )}
           </div>
         </div>
       </div>
