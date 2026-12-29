@@ -303,14 +303,61 @@ export function buildLayers(cfg) {
   return cfg.strings === 7 ? drawn.map(toSevenString) : drawn;
 }
 
-function loadImage(src) {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null); // skip a missing layer rather than fail the export
-    img.src = src;
-  });
+/** Download an image without decoding it. Null if it is missing: skip the layer rather than fail the export. */
+async function loadFile(path) {
+  if (path.endsWith(".svg")) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = path;
+    });
+  }
+  try {
+    const response = await fetch(path);
+    return response.ok ? await response.blob() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Make a loaded file drawable. Decoded images are large (34 MB for a full-size one), so decode one
+ * just before drawing it and pass it to freeImage() right after; phones run out of memory otherwise.
+ */
+async function decodeImage(file) {
+  return file instanceof Blob ? createImageBitmap(file).catch(() => null) : file;
+}
+
+export async function loadImage(path) {
+  return decodeImage(await loadFile(path));
+}
+
+export function freeImage(image) {
+  image?.close?.();
+}
+
+/** Move, scale, rotate and clip `ctx` so that a layer drawn over the whole canvas lands in its place. */
+export function placeLayer(ctx, layer, scale) {
+  if (layer.offsetY) ctx.translate(0, layer.offsetY * scale);
+  if (layer.scale) {
+    const { x, y, factor } = layer.scale;
+    ctx.translate(x * scale, y * scale);
+    ctx.scale(factor, factor);
+    ctx.translate(-x * scale, -y * scale);
+  }
+  if (layer.rows) {
+    const [top, bottom] = layer.rows;
+    ctx.beginPath();
+    ctx.rect(0, top * scale, CANVAS_W * scale, (bottom - top) * scale);
+    ctx.clip();
+  }
+  const tr = layer.transform;
+  if (tr) {
+    ctx.translate((tr.originX + tr.dx) * scale, (tr.originY + tr.dy) * scale);
+    ctx.rotate((tr.rotateDeg * Math.PI) / 180);
+    ctx.translate(-tr.originX * scale, -tr.originY * scale);
+  }
 }
 
 /** Draw the layers onto a new canvas at `scale` times the native size and return it. */
@@ -324,11 +371,11 @@ export async function renderLayersToCanvas(layers, scale = 1) {
 
   // Fetch every image up front, in parallel.
   const srcs = [...new Set(layers.flatMap((l) => [l.src, l.mask]).filter(Boolean))];
-  const images = new Map(await Promise.all(srcs.map(async (s) => [s, await loadImage(s)])));
+  const files = new Map(await Promise.all(srcs.map(async (s) => [s, await loadFile(s)])));
 
   for (const layer of layers) {
-    const src = layer.src && images.get(layer.src);
-    const mask = layer.mask && images.get(layer.mask);
+    const src = layer.src && (await decodeImage(files.get(layer.src)));
+    const mask = layer.mask && (await decodeImage(files.get(layer.mask)));
     if (layer.src && !src) continue;
     if (layer.mask && !mask) continue;
 
@@ -355,28 +402,12 @@ export async function renderLayersToCanvas(layers, scale = 1) {
     ctx.save();
     ctx.globalAlpha = layer.opacity ?? 1;
     ctx.globalCompositeOperation = layer.blend ?? "source-over";
-    if (layer.offsetY) ctx.translate(0, layer.offsetY * scale);
-    if (layer.scale) {
-      const { x, y, factor } = layer.scale;
-      ctx.translate(x * scale, y * scale);
-      ctx.scale(factor, factor);
-      ctx.translate(-x * scale, -y * scale);
-    }
-    if (layer.rows) {
-      const [top, bottom] = layer.rows;
-      ctx.beginPath();
-      ctx.rect(0, top * scale, width, (bottom - top) * scale);
-      ctx.clip();
-    }
-    const tr = layer.transform;
-    if (tr) {
-      ctx.translate((tr.originX + tr.dx) * scale, (tr.originY + tr.dy) * scale);
-      ctx.rotate((tr.rotateDeg * Math.PI) / 180);
-      ctx.translate(-tr.originX * scale, -tr.originY * scale);
-    }
+    placeLayer(ctx, layer, scale);
     ctx.drawImage(source, 0, 0, width, height);
     ctx.restore();
     if (source !== src) source.width = 0; // free its memory now; phones have little to spare
+    freeImage(src);
+    freeImage(mask);
   }
   return canvas;
 }

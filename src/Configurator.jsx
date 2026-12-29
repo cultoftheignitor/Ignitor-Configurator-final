@@ -16,12 +16,17 @@ import {
   buildLayers,
   renderLayersToCanvas,
 } from "./guitarLayers";
-import { withSmallImages } from "./smallImages";
+import CanvasPreview from "./CanvasPreview";
 
 // Resolution multiplier for "Download PNG" (2 = 4266 x 8000 px).
 const EXPORT_SCALE = 2;
-// Phones can't make an image that large: iPhones before iOS 18 stop at 16.7 million pixels.
-const COMPACT_EXPORT_SCALE = 1;
+// Phones and tablets can't make an image that large: iPhones before iOS 18 stop at 16.7 million pixels.
+const TOUCH_EXPORT_SCALE = 1;
+
+// Safari (the only browser with GestureEvent; every iPhone browser is Safari inside) gives each
+// layer of the DOM preview its own full-size surface and runs out of memory, so it gets one canvas.
+const isTouch = window.matchMedia("(pointer: coarse)").matches;
+const needsCanvasPreview = isTouch || "GestureEvent" in window;
 
 // The compact layout (one guitar above or beside the menus) is for screens too narrow for two
 // guitars, and for phones held sideways. index.css has the same condition; change both together.
@@ -81,21 +86,25 @@ function Layer({ layer }) {
   return <img src={layer.src} alt="" style={effects} />;
 }
 
-function GuitarCanvas({ cfg, scale, onActivate, isActive, panelRef, small }) {
-  const layers = small ? withSmallImages(buildLayers(cfg)) : buildLayers(cfg);
+function GuitarCanvas({ cfg, scale, onActivate, isActive, panelRef, onCanvas }) {
+  const layers = buildLayers(cfg);
   return (
     <div className={`panel ${isActive ? "panel-active" : ""}`} onClick={onActivate}>
       <div
         className="scale-outer"
         style={{ width: `${Math.round(CANVAS_W * scale)}px`, height: `${Math.round(CANVAS_H * scale)}px` }}
       >
-        <div className="scale-inner" style={{ transform: `scale(${scale})`, transformOrigin: "top left" }}>
-          <div ref={panelRef} className="body-container" style={{ position: "relative", width: `${CANVAS_W}px`, height: `${CANVAS_H}px` }}>
-            {layers.map((layer) => (
-              <Layer key={layer.key} layer={layer} />
-            ))}
+        {onCanvas ? (
+          <CanvasPreview layers={layers} scale={scale} />
+        ) : (
+          <div className="scale-inner" style={{ transform: `scale(${scale})`, transformOrigin: "top left" }}>
+            <div ref={panelRef} className="body-container" style={{ position: "relative", width: `${CANVAS_W}px`, height: `${CANVAS_H}px` }}>
+              {layers.map((layer) => (
+                <Layer key={layer.key} layer={layer} />
+              ))}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );
@@ -152,7 +161,7 @@ export default function Configurator() {
   const [activePanel, setActivePanel] = useState(0);
   const previewAreaRef = useRef(null);
   const panelRefs = [useRef(null), useRef(null)];
-  const [scale, setScale] = useState(1);
+  const [scale, setScale] = useState(0); // until the preview area is measured
   const compact = useCompactLayout();
 
   useEffect(() => {
@@ -198,7 +207,7 @@ export default function Configurator() {
   async function downloadPNG() {
     try {
       const active = configs[activePanel];
-      const canvas = await renderLayersToCanvas(buildLayers(active), compact ? COMPACT_EXPORT_SCALE : EXPORT_SCALE);
+      const canvas = await renderLayersToCanvas(buildLayers(active), compact || isTouch ? TOUCH_EXPORT_SCALE : EXPORT_SCALE);
       const link = document.createElement("a");
       link.download = `guitar-config-${active._label.toLowerCase().replace(" ", "-")}.png`;
       link.href = canvas.toDataURL("image/png");
@@ -535,7 +544,7 @@ export default function Configurator() {
                     key={compact ? "shown" : i}
                     cfg={c}
                     scale={scale}
-                    small={compact}
+                    onCanvas={compact || needsCanvasPreview}
                     isActive={!compact && activePanel === i}
                     onActivate={() => setActivePanel(i)}
                     panelRef={panelRefs[i]}
